@@ -1,0 +1,8 @@
+# Real customer parameter files and local credential artifacts must never be committed.
+main.parameters.json
+certs/
+*.pfx
+*.cer
+*.publishsettings
+publish/
+publish.zip

@@ -1,0 +1,12 @@
+# Customer-specific parameter files — never commit real values
+infra/main.parameters.json
+
+# Certificates and secrets
+infra/certs/
+*.pfx
+*.cer
+*.key
+
+# Deployment artifacts
+*.zip
+publish/

@@ -1,0 +1,30 @@
+{
+  "resourcePermissions": [
+    {
+      "resourceName": "Microsoft Graph",
+      "resourceAppId": "00000003-0000-0000-c000-000000000000",
+      "applicationPermissions": [
+        "Files.Read.All",
+        "Group.ReadWrite.All",
+        "Mail.Send",
+        "Sites.FullControl.All",
+        "Sites.ReadWrite.All",
+        "Tasks.ReadWrite.All",
+        "User.Read.All"
+      ],
+      "delegatedPermissions": [
+        "User.Read"
+      ]
+    },
+    {
+      "resourceName": "Office 365 SharePoint Online",
+      "resourceAppId": "00000003-0000-0ff1-ce00-000000000000",
+      "applicationPermissions": [
+        "Sites.FullControl.All",
+        "TermStore.ReadWrite.All",
+        "User.Read.All"
+      ],
+      "delegatedPermissions": []
+    }
+  ]
+}
