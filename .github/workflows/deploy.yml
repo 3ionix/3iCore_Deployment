@@ -1,0 +1,347 @@
+# Deploy the 3iCore backend into a customer's Azure subscription (self-service).
+#
+# Fork (or mirror) this repository into your own GitHub organization, complete the
+# one-time setup below, then run this workflow from the fork's Actions tab.
+#
+# ---------------------------------------------------------------------------
+# One-time setup
+# ---------------------------------------------------------------------------
+#
+# A. Entra app registrations (MANUAL - deliberately not automated here)
+#    setup-entra-app.ps1 and grant-backend-permissions.ps1 need privileged Graph
+#    consent (Cloud Application Administrator / Global Administrator). A CI identity
+#    should not hold that consent, so run them yourself:
+#      1. Before the first deployment (prints the frontend API client ID):
+#         pwsh ./infra/setup-entra-app.ps1 -CustomerCode contoso -TenantId 00000000-0000-0000-0000-000000000000
+#      2. After the first deployment (prints the managed identity principal ID,
+#         which is also shown in the workflow summary):
+#         pwsh ./infra/grant-backend-permissions.ps1 -PrincipalId 22222222-2222-2222-2222-222222222222 -CustomerCode contoso
+#
+# B. GitHub -> Azure OIDC (no client secret is stored in GitHub)
+#      1. Create (or reuse) an app registration in the tenant that owns the target
+#         subscription and add a Federated credential:
+#           issuer:  https://token.actions.githubusercontent.com
+#           subject: repo:contoso/3iCore_Deployment:environment:production
+#         The subject must match the GitHub Environment selected for the run.
+#      2. Assign the app registration "Contributor" on the target subscription or
+#         resource group.
+#      3. Optional: grant it "Storage Table Data Contributor" and "Storage Queue
+#         Data Contributor" on the storage account so the table/queue step works.
+#         Without these roles that step warns and you create the 7 tables and 5
+#         queues in the portal instead (docs/deployment-guide.md section 3.8).
+#      4. Create a GitHub Environment (for example "production") and add these
+#         ENVIRONMENT secrets - not repository secrets:
+#           AZURE_CLIENT_ID        app registration (client) ID
+#           AZURE_TENANT_ID        tenant ID of the subscription
+#           AZURE_SUBSCRIPTION_ID  target subscription ID
+#      5. Docs: https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure
+#
+# C. Repeat deployments
+#      Run this workflow with the inputs below. For multiple customers use one
+#      GitHub Environment per deployment target: each gets its own federated
+#      credential, secrets and approval rules.
+#
+# Notes
+#   - backendPackageUrl defaults to the latest release of the upstream repository
+#     3ionix/3iCore_Deployment. This is intentional: a fork still consumes the
+#     official functionapp.zip. Override it to use your own build.
+#   - infra/main.bicep assigns the data-plane roles to the FUNCTION APP identity,
+#     not to the workflow identity. The table/queue step therefore needs the extra
+#     roles from B.3.
+#   - The Function App is created with a system-assigned managed identity; no keys
+#     or connection strings are stored.
+
+name: Deploy 3iCore backend (customer self-service)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'GitHub Environment that holds the Azure OIDC secrets'
+        required: true
+        type: environment
+      customerCode:
+        description: 'Short lowercase customer slug (1-9 chars: letters, digits, hyphen)'
+        required: true
+        type: string
+      tenantId:
+        description: 'Customer Microsoft Entra tenant ID (GUID)'
+        required: true
+        type: string
+      spoAdminUrl:
+        description: 'SharePoint admin URL, for example https://contoso-admin.sharepoint.com'
+        required: true
+        type: string
+      aadAppClientId:
+        description: 'Client ID of the frontend API app registration (setup-entra-app.ps1)'
+        required: true
+        type: string
+      location:
+        description: 'Azure region for all resources'
+        required: false
+        default: swedencentral
+        type: string
+      resourceGroupName:
+        description: 'Resource group name (default: rg-3icore-<customerCode>-prod)'
+        required: false
+        default: ''
+        type: string
+      deployBackend:
+        description: 'Also deploy the Function App package'
+        required: true
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      backendPackageUrl:
+        description: 'Optional functionapp.zip URL override'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.customerCode }} to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate inputs and compute names
+        id: config
+        env:
+          INPUT_CUSTOMER_CODE: ${{ inputs.customerCode }}
+          INPUT_TENANT_ID: ${{ inputs.tenantId }}
+          INPUT_SPO_ADMIN_URL: ${{ inputs.spoAdminUrl }}
+          INPUT_AAD_APP_CLIENT_ID: ${{ inputs.aadAppClientId }}
+          INPUT_LOCATION: ${{ inputs.location }}
+          INPUT_RESOURCE_GROUP: ${{ inputs.resourceGroupName }}
+          INPUT_DEPLOY_BACKEND: ${{ inputs.deployBackend }}
+        run: |
+          set -euo pipefail
+          guid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+
+          if ! [[ "$INPUT_CUSTOMER_CODE" =~ ^[a-z0-9]([a-z0-9-]{0,7}[a-z0-9])?$ ]]; then
+            echo "::error::customerCode must be 1-9 characters: lowercase letters, digits or hyphens, and cannot start or end with a hyphen."
+            exit 1
+          fi
+          if ! [[ "$INPUT_TENANT_ID" =~ $guid_re ]]; then
+            echo "::error::tenantId must be a GUID."
+            exit 1
+          fi
+          if ! [[ "$INPUT_AAD_APP_CLIENT_ID" =~ $guid_re ]]; then
+            echo "::error::aadAppClientId must be a GUID."
+            exit 1
+          fi
+          if [[ "$INPUT_SPO_ADMIN_URL" != https://* ]]; then
+            echo "::error::spoAdminUrl must be an absolute https:// URL."
+            exit 1
+          fi
+          if [ -z "$INPUT_LOCATION" ]; then
+            echo "::error::location must not be empty."
+            exit 1
+          fi
+
+          spo_url="${INPUT_SPO_ADMIN_URL%/}"
+          resource_group="${INPUT_RESOURCE_GROUP:-rg-3icore-${INPUT_CUSTOMER_CODE}-prod}"
+          deployment_name="3icore-${INPUT_CUSTOMER_CODE}-${GITHUB_RUN_ID}"
+
+          {
+            echo "spo_admin_url=$spo_url"
+            echo "resource_group=$resource_group"
+            echo "deployment_name=$deployment_name"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Deployment target"
+            echo ""
+            echo "| Setting | Value |"
+            echo "| --- | --- |"
+            echo "| Customer | \`$INPUT_CUSTOMER_CODE\` |"
+            echo "| Resource group | \`$resource_group\` |"
+            echo "| Location | \`$INPUT_LOCATION\` |"
+            echo "| Deploy backend package | \`$INPUT_DEPLOY_BACKEND\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sign in to Azure (OIDC, no client secret)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Create resource group (idempotent)
+        env:
+          RESOURCE_GROUP: ${{ steps.config.outputs.resource_group }}
+          LOCATION: ${{ inputs.location }}
+          CUSTOMER_CODE: ${{ inputs.customerCode }}
+        run: |
+          set -euo pipefail
+          az group create \
+            --name "$RESOURCE_GROUP" \
+            --location "$LOCATION" \
+            --tags customer="$CUSTOMER_CODE" workload=3icore environment=prod \
+            --output none
+          echo "Resource group $RESOURCE_GROUP is ready."
+
+      - name: Deploy infrastructure (infra/main.bicep)
+        uses: azure/CLI@v2
+        env:
+          RESOURCE_GROUP: ${{ steps.config.outputs.resource_group }}
+          DEPLOYMENT_NAME: ${{ steps.config.outputs.deployment_name }}
+          CUSTOMER_CODE: ${{ inputs.customerCode }}
+          LOCATION: ${{ inputs.location }}
+          TENANT_ID: ${{ inputs.tenantId }}
+          SPO_ADMIN_URL: ${{ steps.config.outputs.spo_admin_url }}
+          AAD_APP_CLIENT_ID: ${{ inputs.aadAppClientId }}
+        with:
+          azcliversion: latest
+          inlineScript: |
+            set -euo pipefail
+            az deployment group create \
+              --resource-group "$RESOURCE_GROUP" \
+              --name "$DEPLOYMENT_NAME" \
+              --template-file infra/main.bicep \
+              --parameters customerCode="$CUSTOMER_CODE" \
+                           location="$LOCATION" \
+                           tenantId="$TENANT_ID" \
+                           spoAdminUrl="$SPO_ADMIN_URL" \
+                           aadAppClientId="$AAD_APP_CLIENT_ID" \
+              --output none
+
+      - name: Read deployment outputs
+        id: outputs
+        env:
+          RESOURCE_GROUP: ${{ steps.config.outputs.resource_group }}
+          DEPLOYMENT_NAME: ${{ steps.config.outputs.deployment_name }}
+        run: |
+          set -euo pipefail
+          json="$(az deployment group show --resource-group "$RESOURCE_GROUP" --name "$DEPLOYMENT_NAME" --query properties.outputs --output json)"
+
+          function_app="$(jq -r '.functionAppName.value' <<<"$json")"
+          function_host="$(jq -r '.functionAppHostName.value' <<<"$json")"
+          storage_account="$(jq -r '.storageAccountName.value' <<<"$json")"
+          search_service="$(jq -r '.searchServiceName.value' <<<"$json")"
+          principal_id="$(jq -r '.principalId.value' <<<"$json")"
+
+          {
+            echo "function_app=$function_app"
+            echo "function_host=$function_host"
+            echo "storage_account=$storage_account"
+            echo "principal_id=$principal_id"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Deployment outputs"
+            echo ""
+            echo "| Output | Value |"
+            echo "| --- | --- |"
+            echo "| Function App | \`$function_app\` |"
+            echo "| Function host | \`$function_host\` |"
+            echo "| Storage account | \`$storage_account\` |"
+            echo "| AI Search | \`$search_service\` |"
+            echo "| Managed identity principal ID | \`$principal_id\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy backend package
+        if: inputs.deployBackend == 'true'
+        env:
+          RESOURCE_GROUP: ${{ steps.config.outputs.resource_group }}
+          FUNCTION_APP: ${{ steps.outputs.outputs.function_app }}
+          PACKAGE_URL: ${{ inputs.backendPackageUrl }}
+        run: |
+          set -euo pipefail
+          url="${PACKAGE_URL:-https://github.com/3ionix/3iCore_Deployment/releases/latest/download/functionapp.zip}"
+          echo "Downloading $url"
+          curl --fail --location --retry 3 --retry-delay 2 --retry-all-errors --output functionapp.zip "$url"
+          ls -lh functionapp.zip
+
+          # The Function App identity gets Storage Blob Data Contributor from the
+          # template; allow a short RBAC propagation window on the very first deploy.
+          for attempt in 1 2 3; do
+            if az functionapp deployment source config-zip \
+                --resource-group "$RESOURCE_GROUP" \
+                --name "$FUNCTION_APP" \
+                --src functionapp.zip \
+                --output none; then
+              echo "Backend package deployed."
+              exit 0
+            fi
+            echo "::warning::Zip deploy attempt $attempt failed; retrying in 30 seconds."
+            sleep 30
+          done
+          echo "::error::Zip deploy failed after 3 attempts."
+          exit 1
+
+      - name: Create storage tables and queues
+        if: steps.outputs.outcome == 'success'
+        continue-on-error: true
+        env:
+          STORAGE_ACCOUNT: ${{ steps.outputs.outputs.storage_account }}
+        run: |
+          set -uo pipefail
+          failed=0
+          for table in \
+            ts3icoreorg ts3icoredocssites ts3icorepageinfo ts3icorepolicies \
+            ts3icoremylinks ts3icoremycollections ts3icoretermlabels; do
+            az storage table create --name "$table" --account-name "$STORAGE_ACCOUNT" --auth-mode login --output none || failed=1
+          done
+          for queue in \
+            process-docsite process-docsite-library process-docsite-library-changes \
+            process-doc-files index-org-item; do
+            az storage queue create --name "$queue" --account-name "$STORAGE_ACCOUNT" --auth-mode login --output none || failed=1
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            echo "::warning title=Tables and queues not fully created::Grant the workflow identity Storage Table Data Contributor and Storage Queue Data Contributor on $STORAGE_ACCOUNT, or create the 7 tables and 5 queues in the portal (docs/deployment-guide.md section 3.8)."
+            exit 1
+          fi
+          echo "All 7 tables and 5 queues are present."
+
+      - name: Remaining manual steps
+        if: always()
+        env:
+          RESOURCE_GROUP: ${{ steps.config.outputs.resource_group }}
+          FUNCTION_APP: ${{ steps.outputs.outputs.function_app }}
+          FUNCTION_HOST: ${{ steps.outputs.outputs.function_host }}
+          PRINCIPAL_ID: ${{ steps.outputs.outputs.principal_id }}
+          AAD_APP_CLIENT_ID: ${{ inputs.aadAppClientId }}
+          CUSTOMER_CODE: ${{ inputs.customerCode }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Remaining manual steps
+
+          ### 1. Grant the managed identity its SharePoint/Graph app-only roles
+          Needs Cloud Application Administrator, Global Administrator or Privileged Role
+          Administrator in the customer tenant; the script is the supported path.
+
+          \`\`\`powershell
+          pwsh ./infra/grant-backend-permissions.ps1 -PrincipalId ${PRINCIPAL_ID:-REPLACE-WITH-PRINCIPAL-ID} -CustomerCode ${CUSTOMER_CODE}
+          \`\`\`
+
+          ### 2. Approve the SPFx API access request
+          Deploy the 3iCore SPFx package, then approve the request for
+          \`3iCore Backend - ${CUSTOMER_CODE}\` in SharePoint admin center -> Advanced -> API access.
+
+          ### 3. Refresh the search indexes (destructive) and verify
+          \`\`\`bash
+          BASE=https://${FUNCTION_HOST:-REPLACE-WITH-FUNCTION-HOST}/api
+          TOKEN=\$(az account get-access-token --resource "api://${AAD_APP_CLIENT_ID}" --query accessToken -o tsv)
+          curl -i -X POST "\$BASE/v1/files/index/refresh"   -H "Authorization: Bearer \$TOKEN"
+          curl -i -X POST "\$BASE/v1/content/index/refresh" -H "Authorization: Bearer \$TOKEN"
+          curl -i -X POST "\$BASE/v1/org/index/refresh"     -H "Authorization: Bearer \$TOKEN"
+          curl -s  "\$BASE/v1/search/setup/verify"          -H "Authorization: Bearer \$TOKEN"
+          \`\`\`
+          Expect \`"allPassed": true\`. \`ix-3icore-policies\` still has to be created manually
+          (docs/deployment-guide.md, Known caveats).
+
+          ### 4. Allow the SharePoint origin in CORS
+          \`\`\`bash
+          az functionapp cors add -g ${RESOURCE_GROUP:-REPLACE-WITH-RESOURCE-GROUP} -n ${FUNCTION_APP:-REPLACE-WITH-FUNCTION-APP} --allowed-origins https://<tenant>.sharepoint.com
+          \`\`\`
+          EOF

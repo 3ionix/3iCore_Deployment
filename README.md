@@ -49,6 +49,53 @@ Then, remaining manual steps (detailed in the guide):
 3. Create the storage tables/queues and refresh the search indexes (guide §8)
 4. Configure CORS on the Function App for the SharePoint origin
 
+## Deploy with GitHub Actions (recommended for repeated deployments)
+
+`.github/workflows/deploy.yml` deploys the infrastructure (and optionally the backend
+package) from a GitHub Actions runner. It authenticates with **OpenID Connect** — no
+Azure client secret is stored in GitHub. The workflow summary prints the deployment
+outputs and the remaining manual steps.
+
+### 1. Fork this repository
+
+Fork it into your own GitHub organization (or import it) and use the fork's **Actions**
+tab. The backend package default still comes from the upstream repo's latest release
+(`3ionix/3iCore_Deployment`); override `backendPackageUrl` to use your own build.
+
+### 2. Create the Azure identity for OIDC (one time)
+
+1. Create (or reuse) an app registration in the tenant that owns the target subscription.
+2. Add a **Federated credential**: issuer `https://token.actions.githubusercontent.com`,
+   subject `repo:contoso/3iCore_Deployment:environment:production` (use your own
+   org/repo and Environment name).
+3. Assign it **Contributor** on the target subscription or resource group. For the
+   optional table/queue step, also grant **Storage Table Data Contributor** and
+   **Storage Queue Data Contributor** on the storage account.
+4. Create a GitHub **Environment** (for example `production`) and add these
+   **environment secrets** (not repository secrets):
+
+| Secret | Value |
+|---|---|
+| `AZURE_CLIENT_ID` | App registration (client) ID |
+| `AZURE_TENANT_ID` | Tenant ID of the subscription |
+| `AZURE_SUBSCRIPTION_ID` | Target subscription ID |
+
+See [Use GitHub Actions to connect to Azure](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure).
+
+### 3. Run the Entra scripts manually (one time per customer)
+
+The Entra scripts need privileged Graph consent and stay manual: run
+`setup-entra-app.ps1` before the first deployment (it prints `aadAppClientId`), then
+`grant-backend-permissions.ps1` after it with the principal ID from the workflow summary.
+
+### 4. Run the workflow
+
+**Actions → Deploy 3iCore backend (customer self-service) → Run workflow.** Required
+inputs: the GitHub Environment, `customerCode`, `tenantId`, `spoAdminUrl` and
+`aadAppClientId`. The resource group defaults to `rg-3icore-<customerCode>-prod`.
+For multiple customers, use one Environment per customer so each target has its own
+federated credential, secrets and approval rules.
+
 ## Documentation
 
 - **[docs/deployment-guide.md](docs/deployment-guide.md)** — the full step-by-step guide,
