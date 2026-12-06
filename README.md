@@ -98,6 +98,8 @@ federated credential, secrets and approval rules.
 
 ## Documentation
 
+- **[docs/how-deployment-works.md](docs/how-deployment-works.md)** — the mental model:
+  how per-customer auth, inputs, and app settings fit together (read this first)
 - **[docs/deployment-guide.md](docs/deployment-guide.md)** — the full step-by-step guide,
   including the manual (portal-only) path, verification checklist, and per-customer checklist
 - **[infra/README.md](infra/README.md)** — script parameters, the `permissions.json`
