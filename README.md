@@ -41,8 +41,8 @@ pwsh ./infra/grant-backend-permissions.ps1 -PrincipalId <principalId-from-step-2
 
 Then, remaining manual steps (detailed in the guide):
 
-1. Publish the backend package to the new Function App — download the latest
-   `functionapp.zip` from this repo's **Releases** and run
+1. **Backend code:** 3ionix deploys it to your Function App (managed), or provides
+   `functionapp.zip` privately — deploy it with
    `az functionapp deployment source config-zip -g <resource-group> -n <function-app> --src functionapp.zip`
 2. Approve the SPFx API permission request: SharePoint admin center → **Advanced → API access**
    (after the 3iCore SPFx package is deployed to the tenant)
@@ -51,16 +51,16 @@ Then, remaining manual steps (detailed in the guide):
 
 ## Deploy with GitHub Actions (recommended for repeated deployments)
 
-`.github/workflows/deploy.yml` deploys the infrastructure (and optionally the backend
-package) from a GitHub Actions runner. It authenticates with **OpenID Connect** — no
-Azure client secret is stored in GitHub. The workflow summary prints the deployment
-outputs and the remaining manual steps.
+`.github/workflows/deploy.yml` provisions the **infrastructure only** from a GitHub
+Actions runner. It authenticates with **OpenID Connect** — no Azure client secret is
+stored in GitHub. The workflow summary prints the deployment outputs and the remaining
+manual steps, including how the backend code is delivered.
 
 ### 1. Fork this repository
 
 Fork it into your own GitHub organization (or import it) and use the fork's **Actions**
-tab. The backend package default still comes from the upstream repo's latest release
-(`3ionix/3iCore_Deployment`); override `backendPackageUrl` to use your own build.
+tab. The kit contains infrastructure and documentation only; the backend package is
+distributed privately by 3ionix, not through this repository or its Releases.
 
 ### 2. Create the Azure identity for OIDC (one time)
 

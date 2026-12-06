@@ -1,7 +1,15 @@
-# Deploy the 3iCore backend into a customer's Azure subscription (self-service).
+# Deploy the 3iCore infrastructure into a customer's Azure subscription (self-service).
 #
 # Fork (or mirror) this repository into your own GitHub organization, complete the
 # one-time setup below, then run this workflow from the fork's Actions tab.
+#
+# This workflow provisions INFRASTRUCTURE ONLY: resource group, Function App, AI
+# Search, Storage, Key Vault, Application Insights and the Entra app registration.
+# The compiled backend package (functionapp.zip) is not part of this kit and is not
+# downloadable from this repository. 3ionix deploys the backend code to your
+# Function App (ISV-managed); for special customers 3ionix provides functionapp.zip
+# privately and it is deployed with the one manual command:
+#   az functionapp deployment source config-zip -g <resource-group> -n <function-app> --src functionapp.zip
 #
 # ---------------------------------------------------------------------------
 # One-time setup
@@ -42,9 +50,8 @@
 #      credential, secrets and approval rules.
 #
 # Notes
-#   - backendPackageUrl defaults to the latest release of the upstream repository
-#     3ionix/3iCore_Deployment. This is intentional: a fork still consumes the
-#     official functionapp.zip. Override it to use your own build.
+#   - The backend package is distributed privately by 3ionix and is never fetched
+#     from this repository. Run the workflow again only to refresh infrastructure.
 #   - infra/main.bicep assigns the data-plane roles to the FUNCTION APP identity,
 #     not to the workflow identity. The table/queue step therefore needs the extra
 #     roles from B.3.
@@ -86,19 +93,6 @@ on:
         required: false
         default: ''
         type: string
-      deployBackend:
-        description: 'Also deploy the Function App package'
-        required: true
-        default: 'true'
-        type: choice
-        options:
-          - 'true'
-          - 'false'
-      backendPackageUrl:
-        description: 'Optional functionapp.zip URL override'
-        required: false
-        default: ''
-        type: string
 
 jobs:
   deploy:
@@ -121,7 +115,6 @@ jobs:
           INPUT_AAD_APP_CLIENT_ID: ${{ inputs.aadAppClientId }}
           INPUT_LOCATION: ${{ inputs.location }}
           INPUT_RESOURCE_GROUP: ${{ inputs.resourceGroupName }}
-          INPUT_DEPLOY_BACKEND: ${{ inputs.deployBackend }}
         run: |
           set -euo pipefail
           guid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -165,7 +158,6 @@ jobs:
             echo "| Customer | \`$INPUT_CUSTOMER_CODE\` |"
             echo "| Resource group | \`$resource_group\` |"
             echo "| Location | \`$INPUT_LOCATION\` |"
-            echo "| Deploy backend package | \`$INPUT_DEPLOY_BACKEND\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Sign in to Azure (OIDC, no client secret)
@@ -248,36 +240,6 @@ jobs:
             echo "| Managed identity principal ID | \`$principal_id\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Deploy backend package
-        if: inputs.deployBackend == 'true'
-        env:
-          RESOURCE_GROUP: ${{ steps.config.outputs.resource_group }}
-          FUNCTION_APP: ${{ steps.outputs.outputs.function_app }}
-          PACKAGE_URL: ${{ inputs.backendPackageUrl }}
-        run: |
-          set -euo pipefail
-          url="${PACKAGE_URL:-https://github.com/3ionix/3iCore_Deployment/releases/latest/download/functionapp.zip}"
-          echo "Downloading $url"
-          curl --fail --location --retry 3 --retry-delay 2 --retry-all-errors --output functionapp.zip "$url"
-          ls -lh functionapp.zip
-
-          # The Function App identity gets Storage Blob Data Contributor from the
-          # template; allow a short RBAC propagation window on the very first deploy.
-          for attempt in 1 2 3; do
-            if az functionapp deployment source config-zip \
-                --resource-group "$RESOURCE_GROUP" \
-                --name "$FUNCTION_APP" \
-                --src functionapp.zip \
-                --output none; then
-              echo "Backend package deployed."
-              exit 0
-            fi
-            echo "::warning::Zip deploy attempt $attempt failed; retrying in 30 seconds."
-            sleep 30
-          done
-          echo "::error::Zip deploy failed after 3 attempts."
-          exit 1
-
       - name: Create storage tables and queues
         if: steps.outputs.outcome == 'success'
         continue-on-error: true
@@ -315,6 +277,15 @@ jobs:
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ## Remaining manual steps
+
+          ### Backend code (not deployed by this workflow)
+          This workflow provisions infrastructure only. 3ionix deploys the compiled
+          backend package to the Function App (ISV-managed). If 3ionix provided
+          \`functionapp.zip\` to you privately, deploy it with:
+
+          \`\`\`bash
+          az functionapp deployment source config-zip -g ${RESOURCE_GROUP:-REPLACE-WITH-RESOURCE-GROUP} -n ${FUNCTION_APP:-REPLACE-WITH-FUNCTION-APP} --src functionapp.zip
+          \`\`\`
 
           ### 1. Grant the managed identity its SharePoint/Graph app-only roles
           Needs Cloud Application Administrator, Global Administrator or Privileged Role
