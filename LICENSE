@@ -1,0 +1,40 @@
+3iCore Deployment Kit — License
+
+Copyright (c) 2026 3ionix. All rights reserved.
+
+This repository (the "Deployment Kit"), including all infrastructure templates,
+scripts, configuration files, and documentation contained herein, is the
+proprietary property of 3ionix.
+
+GRANT OF RIGHTS
+
+3ionix grants to each customer holding a valid 3iCore subscription or license
+agreement ("Customer") a non-exclusive, non-transferable, worldwide license to:
+
+  1. download, copy, and use the Deployment Kit solely for the purpose of
+     deploying and operating the 3iCore backend within the Customer's own
+     Microsoft Azure subscription(s) and Microsoft 365 tenant(s);
+  2. modify configuration values (such as parameters files and
+     permissions.json) as required for such deployment;
+  3. engage the Customer's own IT staff or contracted consultants to perform
+     the above on the Customer's behalf.
+
+RESTRICTIONS
+
+Except as expressly permitted above, the Customer may not:
+
+  - redistribute, publish, sublicense, sell, or make the Deployment Kit
+    available to any third party;
+  - use the Deployment Kit to provide a competing product or service;
+  - remove or alter any copyright or proprietary notices.
+
+NO WARRANTY
+
+THE DEPLOYMENT KIT IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+3IONIX BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE DEPLOYMENT KIT OR ITS USE.
+
+If you are not a 3iCore customer, you are not granted any rights to use this
+Deployment Kit. Contact 3ionix for licensing information.
